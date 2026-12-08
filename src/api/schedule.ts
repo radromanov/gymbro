@@ -1,7 +1,7 @@
 import { DateTime } from "luxon";
 import { ScheduleError } from "../errors.js";
 import { ISchedule } from "./interfaces.js";
-import { hit, sleep } from "../utils.js";
+import { describeError, hit, sleep } from "../utils.js";
 import { loadEnv } from "../config.js";
 import { logger } from "../logger.js";
 
@@ -25,11 +25,12 @@ export const schedule = async (accessToken: string, date: string) => {
                 internalAppend: "withoutLocations",
                 perPage: "-1",
             },
+            requireOk: true,
         });
         logger.info("Schedule fetched.");
         await sleep(3000);
         return data;
     } catch (e) {
-        throw new ScheduleError("unable to obtain schedule");
+        throw new ScheduleError(`unable to obtain schedule: ${describeError(e)}`);
     }
 };

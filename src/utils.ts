@@ -2,7 +2,8 @@ import fs from "fs";
 import readline from "readline";
 import { URLSearchParams } from "url";
 import { loadEnv } from "./config.js";
-import { AppError, MethodError } from "./errors.js";
+import { AppError, HttpError, MethodError } from "./errors.js";
+import { recordServerDate } from "./clock.js";
 import { DateTime } from "luxon";
 import { ISchedule } from "./api/interfaces.js";
 
@@ -37,6 +38,22 @@ export const TIME_ZONE = "Europe/Sofia";
 
 const env = loadEnv();
 
+/** Short, single-line, credential-free excerpt of a response body. */
+const excerpt = (text: string): string => {
+    let out = text.replace(/\s+/g, " ").trim();
+    for (const secret of [env.MYGYM_EMAIL, env.MYGYM_PASS]) {
+        if (secret) out = out.split(secret).join("[redacted]");
+    }
+    return out.length > 200 ? `${out.slice(0, 200)}...` : out || "(empty body)";
+};
+
+/** Error text including the low-level cause code (ENOTFOUND, ECONNRESET, ...). */
+export const describeError = (e: unknown): string => {
+    if (!(e instanceof Error)) return String(e);
+    const code = (e.cause as { code?: unknown } | undefined)?.code;
+    return typeof code === "string" ? `${e.message} (${code})` : e.message;
+};
+
 export const hit = async <T>(
     endpoint: string,
     method: string,
@@ -44,36 +61,36 @@ export const hit = async <T>(
         body?: Record<string, any>;
         headers?: [string, string][];
         queryparams?: Record<string, string>;
+        /** Throw HttpError on a non-2xx status instead of returning the body. */
+        requireOk?: boolean;
     },
 ): Promise<T> => {
     if (method !== "GET" && method !== "POST" && method !== "PUT") {
         throw new MethodError("unknown method. Allowed: GET, POST, PUT");
     }
 
-    const injectHeaders = opts?.headers || [];
-
-    if (method === "GET") {
-        const injectQueryParams = opts?.queryparams
+    const query =
+        method === "GET" && opts?.queryparams
             ? "?" + new URLSearchParams(opts.queryparams)
             : "";
 
-        const resp = await fetch(env.API_URL + endpoint + injectQueryParams, {
-            method,
-            headers: [...DEFAULT_HEADERS, ...injectHeaders],
-        });
-        const data = (await resp.json()) as T;
-        return data;
-    }
-
-    const injectBody = opts?.body || undefined;
-
-    const resp = await fetch(env.API_URL + endpoint, {
+    const sendMs = Date.now();
+    const resp = await fetch(env.API_URL + endpoint + query, {
         method,
-        body: JSON.stringify(injectBody),
-        headers: [...DEFAULT_HEADERS, ...injectHeaders],
+        headers: [...DEFAULT_HEADERS, ...(opts?.headers || [])],
+        body: method === "GET" ? undefined : JSON.stringify(opts?.body),
     });
-    const data = (await resp.json()) as T;
-    return data;
+    recordServerDate(resp.headers.get("date"), sendMs, Date.now());
+
+    const text = await resp.text();
+    if (opts?.requireOk && !resp.ok) {
+        throw new HttpError(resp.status, excerpt(text));
+    }
+    try {
+        return JSON.parse(text) as T;
+    } catch {
+        throw new HttpError(resp.status, `non-JSON response: ${excerpt(text)}`);
+    }
 };
 
 export const sleep = (ms: number): Promise<void> => {

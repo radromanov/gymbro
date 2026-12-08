@@ -51,6 +51,16 @@ export class BookError extends AppError {
     }
 }
 
+export class HttpError extends AppError {
+    constructor(
+        readonly status: number,
+        message: string,
+    ) {
+        super(`HTTP ${status}: ${message}`);
+        this.name = "HttpError";
+    }
+}
+
 export class VendorError extends AppError {
     constructor(message: string, vendor: Vendors) {
         super(message);

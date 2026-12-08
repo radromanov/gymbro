@@ -182,6 +182,31 @@ describe("precise timing", () => {
             "warm 18:30 19:29:58.000", "book 18:30 19:30:00.000",
         ]);
         // Warm-up duration depends on the fake sleep advancing the clock eagerly; only the format matters here.
-        expect(deps.log).toHaveBeenCalledWith(expect.stringMatching(/^Slot 18:00: fired at 19:00:00\.000 \(\+0 ms after target; warm-up done in \d+ ms\)\.$/));
+        expect(deps.log).toHaveBeenCalledWith(expect.stringMatching(/^Slot 18:00: fired at 19:00:00\.000 \(\+0 ms after fire time; clock correction \+0 ms; warm-up done in \d+ ms\)\.$/));
+    });
+
+    it("shifts warm-up and fire time by the measured clock correction", async () => {
+        let clock = DateTime.fromISO("2026-12-07T08:00:00+02:00", { setZone: true });
+        const at = () => clock.setZone("Europe/Sofia").toFormat("HH:mm:ss.SSS");
+        const events: string[] = [];
+        const deps: SchedulerDependencies = {
+            now: () => clock,
+            sleep: vi.fn(async (ms) => { clock = clock.plus({ milliseconds: ms }); }),
+            isSkipped: vi.fn(async () => false),
+            prepareBooking: vi.fn(async (slot: string) =>
+                Object.assign(
+                    async () => { events.push(`book ${slot} ${at()}`); return { success: true, title: "Booked", message: "ok" }; },
+                    { warmUp: async () => { events.push(`warm ${slot} ${at()}`); }, fireOffsetMs: slot === "18:00" ? 4180 : -120 },
+                ),
+            ),
+            notify: vi.fn(async () => {}),
+            log: vi.fn(),
+        };
+        await runBookingCycle(deps);
+        expect(events).toEqual([
+            "warm 18:00 19:00:02.180", "book 18:00 19:00:04.180", // PC 4.18 s ahead: fire later
+            "warm 18:30 19:29:57.880", "book 18:30 19:29:59.880", // PC 0.12 s behind: fire earlier
+        ]);
+        expect(deps.log).toHaveBeenCalledWith(expect.stringContaining("clock correction +4180 ms"));
     });
 });

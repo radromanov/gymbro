@@ -31,6 +31,11 @@ export interface BookingResult {
  */
 export type PreparedBooking = (() => Promise<BookingResult>) & {
     warmUp?: () => Promise<void>;
+    /**
+     * Shift of the fire time relative to this PC's clock, from the measured
+     * server clock offset (positive = later). Defaults to 0.
+     */
+    fireOffsetMs?: number;
 };
 
 export interface SchedulerDependencies {
@@ -217,11 +222,16 @@ export async function runBookingCycle(
             continue;
         }
 
+        // Fire by the server's clock: shift the local target by the
+        // measured offset (0 when the PC is in sync or unmeasured).
+        const correctionMs = attemptBooking.fireOffsetMs ?? 0;
+        const fireAt = target.plus({ milliseconds: correctionMs });
+
         // Re-read the clock after preparation, rather than trusting an
         // earlier timestamp.
         now = clock().setZone(TIME_ZONE);
 
-        if (now.toMillis() > target.toMillis()) {
+        if (now.toMillis() > fireAt.toMillis()) {
             const result: BookingResult = {
                 success: false,
                 title: "Booking Missed",
@@ -246,7 +256,7 @@ export async function runBookingCycle(
         // request skips DNS/TCP/TLS. Not awaited: it must never delay booking.
         let warmUp = "not used";
         if (attemptBooking.warmUp) {
-            await wait(target.toMillis() - WARMUP_LEAD_MS);
+            await wait(fireAt.toMillis() - WARMUP_LEAD_MS);
             const warmStart = clock().toMillis();
             warmUp = "still pending at booking time";
             attemptBooking.warmUp().then(
@@ -255,7 +265,7 @@ export async function runBookingCycle(
             );
         }
 
-        await wait(target.toMillis());
+        await wait(fireAt.toMillis());
 
         // This is the only point where the actual booking is triggered.
         // Nothing (not even logging) runs between the wait and the request.
@@ -266,7 +276,8 @@ export async function runBookingCycle(
             const result = await attemptBooking();
             log(
                 `Slot ${slotTime}: fired at ${firedAt.setZone(TIME_ZONE).toFormat("HH:mm:ss.SSS")} ` +
-                    `(+${firedAt.toMillis() - target.toMillis()} ms after target; warm-up ${warmUp}).`,
+                    `(+${firedAt.toMillis() - fireAt.toMillis()} ms after fire time; ` +
+                    `clock correction ${correctionMs >= 0 ? "+" : ""}${correctionMs} ms; warm-up ${warmUp}).`,
             );
             log(`Slot ${slotTime}: ${result.title}: ${result.message}`);
             await deps.notify(result.title, result.message);

@@ -1,7 +1,6 @@
 import { BookError } from "../errors.js";
 import { IBookResponse, IBookResponseTaken, ISlot } from "./interfaces.js";
-import { hit } from "../utils.js";
-import { logger } from "../logger.js";
+import { describeError, hit } from "../utils.js";
 
 export const book = async (
     accessToken: string,
@@ -23,7 +22,8 @@ export const book = async (
 
         return data;
     } catch (e) {
-        logger.error("Booking request failed:", e);
-        throw new BookError(`unable to book classDateId=${session.id}`);
+        // Rejections come back as JSON with `message` (any status) and are
+        // returned above; only network/non-JSON failures reach this point.
+        throw new BookError(`booking request failed: ${describeError(e)}`);
     }
 };

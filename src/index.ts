@@ -2,6 +2,7 @@ import { DateTime } from "luxon";
 import { AppError, SessionError } from "./errors.js";
 import {
     processFileLineByLine,
+    describeError,
     hit,
     sleep,
     TIME_ZONE,
@@ -21,8 +22,33 @@ import {
 } from "./core.js";
 import { skipEntryMatches } from "./skip-dates.js";
 import { logger } from "./logger.js";
+import {
+    describeBounds,
+    fireCorrection,
+    offsetBounds,
+    probeClock,
+    samplesSince,
+} from "./clock.js";
 
 const notif = new NtfyVendor();
+
+const LOGIN_ATTEMPTS = 3;
+const LOGIN_RETRY_MS = 20_000;
+
+async function loginWithRetry() {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await API.Login();
+        } catch (error) {
+            if (attempt >= LOGIN_ATTEMPTS) throw error;
+            logger.warn(
+                `Login attempt ${attempt}/${LOGIN_ATTEMPTS} failed: ${describeError(error)}. ` +
+                    `Retrying in ${LOGIN_RETRY_MS / 1000} s.`,
+            );
+            await sleep(LOGIN_RETRY_MS);
+        }
+    }
+}
 
 // Login/profile from the first slot, reused by later slots of the same
 // booking date while the token stays valid well past the booking attempt.
@@ -42,7 +68,7 @@ async function authenticate(bookingDate: string) {
     }
 
     auth = undefined;
-    const user = await API.Login();
+    const user = await loginWithRetry();
     const me = await API.GetMe(user.accessToken);
     // Unknown lifetime: use once, never cache.
     const expiresAt =
@@ -59,6 +85,7 @@ async function prepareBooking(
     bookingDate: string,
 ): Promise<PreparedBooking> {
     const label = `${bookingDate} ${slotTime}`;
+    const preparedFrom = Date.now();
     const expectedDate = DateTime.fromFormat(bookingDate, "dd-MM-yyyy").toISODate()!;
     const { accessToken, userId } = await authenticate(bookingDate);
     const schedule = await API.GetSchedule(accessToken, expectedDate);
@@ -79,6 +106,7 @@ async function prepareBooking(
     // This closure is not invoked until the scheduler reaches the
     // calculated attempt time.
     const attempt = async () => {
+        const bookingFrom = Date.now();
         const result = await retryBooking(
             async (): Promise<BookingResult> => {
                 const bookData = await API.Book(accessToken, session, userId);
@@ -128,6 +156,12 @@ async function prepareBooking(
             },
         );
 
+        // Shows whether rejections happened while the server was still
+        // before the opening time.
+        logger.info(
+            `Slot ${slotTime}: clock during booking: ${describeBounds(offsetBounds(samplesSince(bookingFrom)))}.`,
+        );
+
         // A retry deadline result carries no date/slot; add it for the push.
         return result.success || result.retryable === false
             ? result
@@ -142,7 +176,15 @@ async function prepareBooking(
         });
     };
 
-    return Object.assign(attempt, { warmUp });
+    // Measure the server clock (Date headers) so the booking fires by the
+    // server's time, not this PC's. Uses the same harmless read as warm-up.
+    await probeClock(warmUp, { nowMs: Date.now, sleep });
+    const { correctionMs, note } = fireCorrection(
+        offsetBounds(samplesSince(preparedFrom)),
+    );
+    logger.info(`Slot ${slotTime}: clock: ${note}.`);
+
+    return Object.assign(attempt, { warmUp, fireOffsetMs: correctionMs });
 }
 
 async function scheduler(): Promise<never> {
